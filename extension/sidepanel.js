@@ -13747,11 +13747,12 @@ async function dialProfileViaGatewayTicket({ readyTimeoutMs = 8_000 } = {}) {
   return connection;
 }
 
+let activeSessionOpenRequestId = 0;
 let lastForeignUpgradeAttempt = null;
 async function maybeUpgradeOpenForeignSessionToSocket(connection) {
   const client = connection?.client;
   if (!client || client.readyState !== 1 || client.readyPayload?.session_authority !== true) return false;
-  if (sending || activeConversationTransport !== 'rest' || !readOnlyForeignChat()) return false;
+  if (sending || activeSessionOpenRequestId || activeConversationTransport !== 'rest' || !readOnlyForeignChat()) return false;
   const sessionId = String(settings.sessionId || '').trim();
   if (!sessionId) return false;
   if (lastForeignUpgradeAttempt?.client === client && lastForeignUpgradeAttempt?.sessionId === sessionId) return false;
@@ -21150,9 +21151,18 @@ async function openHermesSession(selectedSession) {
   els.sessionMenu.hidden = true;
   els.sessionMenuButton.setAttribute('aria-expanded', 'false');
   const requestId = ++sessionLoadRequestId;
+  activeSessionOpenRequestId = requestId;
+  const finishSessionOpen = () => {
+    if (activeSessionOpenRequestId === requestId) activeSessionOpenRequestId = 0;
+  };
   const isCurrentRequest = () => {
-    if (requestId !== sessionLoadRequestId) return;
-    return scopeRevision.isCurrent(scopeRevisionId);
+    if (requestId !== sessionLoadRequestId) {
+      finishSessionOpen();
+      return;
+    }
+    const current = scopeRevision.isCurrent(scopeRevisionId);
+    if (!current) finishSessionOpen();
+    return current;
   };
   // A session compressed on a legacy gateway lives on under its successor's id.
   const followedId = sessionLineage.resolve(selectedSession.id);
@@ -21179,6 +21189,8 @@ async function openHermesSession(selectedSession) {
     restMadeChat: isSidePanelSessionId(session.id),
     ownedByAnotherApp: sessionOwnedByAnotherApp(session),
   });
+  const previousTransport = activeConversationTransport;
+  const previousDashboardWsConnection = activeDashboardWsConnection;
   let dashboardTransport = openTransport.dashboard;
   activeConversationTransport = dashboardTransport ? 'dashboard-ws' : 'rest';
   if (!dashboardTransport) activeDashboardWsConnection = null;
@@ -21196,6 +21208,7 @@ async function openHermesSession(selectedSession) {
       // closed and refuse to bind it (issue #60 review).
       const desiredProfile = safeActiveProfile();
       if (desiredProfile && reportedProfile && reportedProfile !== desiredProfile) {
+        finishSessionOpen();
         setStatus(
           'error',
           'Session profile mismatch',
@@ -21224,14 +21237,9 @@ async function openHermesSession(selectedSession) {
       if (!isCurrentRequest()) return false;
       if (openTransport.restFallback) {
         if (!shouldFallbackForeignOpenToRest(error)) {
-          if (!shouldPreserveDashboardTransport({
-            requestedTransport: 'dashboard-ws',
-            connectionReadyState: activeDashboardWsConnection?.client?.readyState,
-            error,
-          }) && !isRemoteWsMode()) {
-            activeConversationTransport = 'rest';
-            activeDashboardWsConnection = null;
-          }
+          finishSessionOpen();
+          activeConversationTransport = previousTransport;
+          activeDashboardWsConnection = previousDashboardWsConnection;
           renderMessagesFromStorage();
           setStatus('error', 'Could not open session', error?.message || String(error), { translateDetail: false });
           return false;
@@ -21243,6 +21251,7 @@ async function openHermesSession(selectedSession) {
         activeDashboardWsConnection = null;
         dashboardTransport = false;
       } else {
+        finishSessionOpen();
         if (!shouldPreserveDashboardTransport({
           requestedTransport: 'dashboard-ws',
           connectionReadyState: activeDashboardWsConnection?.client?.readyState,
@@ -21284,6 +21293,7 @@ async function openHermesSession(selectedSession) {
       ? { ...(settings.sessionModelOptionBindings || {}), [session.id]: inheritedModelOptions }
       : settings.sessionModelOptionBindings,
   };
+  finishSessionOpen();
   applyModelBindingForSession(session);
   applyModelOptionsForSession(session);
   renderModelOptions(availableModels);

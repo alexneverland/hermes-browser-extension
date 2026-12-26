@@ -568,6 +568,9 @@ test('openHermesSession does not fall back to REST when the socket rejects with 
     assert.equal(opened, false, `${code} must not silently fall back to REST`);
     assert.deepEqual(calls, ['socket', 'resume']);
     assert.equal(statuses[0]?.kind, 'error');
+    assert.equal(panel.activeConversationTransport, 'rest', `${code} must restore previous REST transport`);
+    assert.equal(panel.activeDashboardWsConnection, null, `${code} must not retain an uncommitted socket connection`);
+    assert.equal(panel.activeSessionOpenRequestId, 0, `${code} must clear in-flight session open guard`);
   }
 });
 
@@ -575,7 +578,7 @@ test('openHermesSession does not fall back to REST when the socket rejects with 
 
 test('maybeUpgradeOpenForeignSessionToSocket upgrades the open Desktop session without duplicating or forking', async () => {
   const source = readFileSync(new URL('../extension/sidepanel.js', import.meta.url), 'utf8');
-  const regionStart = source.indexOf('let lastForeignUpgradeAttempt = null;');
+  const regionStart = source.indexOf('let activeSessionOpenRequestId = 0;');
   assert.ok(regionStart > 0, 'maybeUpgradeOpenForeignSessionToSocket must exist');
   const start = source.indexOf('async function maybeUpgradeOpenForeignSessionToSocket(', regionStart);
   const region = source.slice(regionStart, source.indexOf('\n}\n', start) + 2);
@@ -603,6 +606,10 @@ test('maybeUpgradeOpenForeignSessionToSocket upgrades the open Desktop session w
   context.sending = true;
   assert.equal(await context.upgrade({ client }), false);
   context.sending = false;
+  // Should skip while another session navigation is in flight.
+  vm.runInContext('activeSessionOpenRequestId = 7;', context);
+  assert.equal(await context.upgrade({ client }), false);
+  vm.runInContext('activeSessionOpenRequestId = 0;', context);
   // Should upgrade the exact same Desktop session and clear any cached transport: 'rest'.
   assert.equal(await context.upgrade({ client }), true);
   assert.deepEqual(upgraded, [{ id: 'local-desktop-1', transport: '' }]);
