@@ -420,4 +420,3 @@ test('candidate scoring still selects semantic main/article past 240 scaffolding
   assert.match(result.content.text, /capability discovery/i);
   assert.equal(result.debug.selected?.tag, 'article');
 });
-
